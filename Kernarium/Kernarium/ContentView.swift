@@ -829,6 +829,13 @@ private func runGuest(
         request.android_data_disk_path = paths[2]
         request.android_release_path = paths[3]
         request.android_data_gib = boot.androidDataGiB
+        #if os(iOS) && !targetEnvironment(simulator)
+        // Opt in only when launched with a debugger that serves the JIT request.
+        if request.rootfs_path != nil,
+           ProcessInfo.processInfo.environment["KERNARIUM_JIT_DEBUGGER"] == "1" {
+            request.use_jit = UInt32(KERNARIUM_RUNTIME_ENGINE_JIT)
+        }
+        #endif
         return withUnsafePointer(to: &request) { pointer in
             kernarium_runtime_loader_run(view, pointer)
         }

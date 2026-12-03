@@ -54,6 +54,10 @@ belongs to a kernel (the page-cache trimming and the vCPU throttle) to the new
 one. The defaults for a new launch are in
 `Kernarium/Kernarium/EmulatorConfiguration.swift`.
 
+Linux device launches can opt into the ARM64 JIT with
+`KERNARIUM_JIT_DEBUGGER=1` when launched under the project's servicing debugger.
+See [device testing](../docs/testing.md#apple-builds-and-kernarium).
+
 ## Memory
 
 The host GPU's budget is fixed at launch from the guest's memory, the process's

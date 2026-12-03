@@ -319,7 +319,11 @@ On a connected iOS device, Android runs go through Andarium
 (`tests/perf/run_ios_device_android.py`, [`Andarium/README.md`](../Andarium/README.md#automation))
 and Kernarium's device runners keep Linux; both share
 `tests/integration/support/ios_device.py`, and their tooling tests run against
-fakes, so no device is needed. A device run keeps the phone's haptics off
+fakes, so no device is needed. For a Linux device development launch on the
+ARM64 JIT, use `tests/integration/support/ios_jit_debugger.py` with
+`--process-name Kernarium --env KERNARIUM_JIT_DEBUGGER=1`. This launch asks the
+attached debugger to prepare executable memory for the selected guest memory
+and vCPU count. A device run keeps the phone's haptics off
 (`ANDARIUM_HAPTICS=0`) unless it tests them: `--haptics`, on
 `run_ios_device_android.py`, `ipad-automation.py launch` and `activate` (which
 refuses to start a stopped Andarium without it) and `ios_jit_debugger.py`,
