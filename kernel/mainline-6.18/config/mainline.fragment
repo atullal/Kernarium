@@ -56,3 +56,6 @@ CONFIG_POSIX_AUX_CLOCKS=y
 # product, which has none of these, gives every helper an empty path (see
 # android.fragment).
 # CONFIG_STATIC_USERMODEHELPER is not set
+
+# Wine and Proton can use the Linux driver's NT event and wait semantics.
+CONFIG_NTSYNC=y
