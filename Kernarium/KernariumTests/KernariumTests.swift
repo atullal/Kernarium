@@ -730,7 +730,7 @@ struct KernariumTests {
         #expect(kernarium_runtime_loader_application_vcpu_limit(UInt32.max) == 8)
 
         for (physical, limit) in [
-            (1, 1), (4, 4), (6, 6), (8, 8), (10, 8), (12, 8), (20, 8),
+            (1, 1), (4, 4), (6, 6), (8, 8), (9, 9), (10, 9), (12, 9), (20, 9),
         ] {
             let (defaults, suiteName) = isolatedDefaults()
             defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -751,7 +751,7 @@ struct KernariumTests {
                 ) == limit
             )
             // Nothing stored: every core, at most eight.
-            #expect(load().vCPUCount == limit)
+            #expect(load().vCPUCount == min(limit, 8))
 
             // A stored count above the limit comes down to it; one within
             // it is kept.
@@ -1678,8 +1678,8 @@ struct KernariumTests {
         #expect(
             RootfsImage.selectedFilename(
                 configuredFilename: "rootfs.erofs",
-                environment: [RootfsImage.environmentKey: "phosh.img"]
-            ) == nil
+                environment: [RootfsImage.environmentKey: "debian-13.img"]
+            ) == "debian-13.img"
         )
         // The name ends up in a UBD kernel argument, which these would split
         // or misread.
@@ -1726,7 +1726,7 @@ struct KernariumTests {
         )
         #expect(
             manager.createFile(
-                atPath: directory.appendingPathComponent("ignored.img").path,
+                atPath: directory.appendingPathComponent("debian-13.img").path,
                 contents: Data()
             )
         )
@@ -1737,6 +1737,7 @@ struct KernariumTests {
 
         #expect(
             RootfsImage.availableFilenames(in: directory) == [
+                "debian-13.img",
                 "phosh.erofs",
                 "pmos-sxmo.erofs",
                 "rootfs-gl-gles.ext4",

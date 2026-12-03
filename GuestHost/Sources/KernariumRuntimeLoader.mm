@@ -497,7 +497,8 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->set_audio_media_paused == nullptr ||
         api->read_gpu_waiters == nullptr ||
         api->set_audio_cushion == nullptr ||
-        api->audio_cushion_command == nullptr) {
+        api->audio_cushion_command == nullptr ||
+        api->send_gamepad == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
     }
@@ -1275,6 +1276,13 @@ extern "C" int kernarium_runtime_loader_send_keyboard_usage(
     const kernarium_runtime_api* runtime = api();
     return runtime == nullptr ?
         -ENODEV : runtime->send_keyboard_usage(usage, pressed ? 1 : 0);
+}
+
+extern "C" int kernarium_runtime_loader_send_gamepad(
+    const kernarium_runtime_gamepad_report* report)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -ENODEV : runtime->send_gamepad(report);
 }
 
 extern "C" int kernarium_runtime_loader_send_pointer(

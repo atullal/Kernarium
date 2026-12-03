@@ -40,6 +40,12 @@ inline constexpr std::uint16_t noticeRegistration =
 inline constexpr std::uint16_t synchronizeReport = 0x00;
 inline constexpr std::uint16_t absoluteX = 0x00;
 inline constexpr std::uint16_t absoluteY = 0x01;
+inline constexpr std::uint16_t absoluteZ = 0x02;
+inline constexpr std::uint16_t absoluteRx = 0x03;
+inline constexpr std::uint16_t absoluteRy = 0x04;
+inline constexpr std::uint16_t absoluteRz = 0x05;
+inline constexpr std::uint16_t absoluteHat0X = 0x10;
+inline constexpr std::uint16_t absoluteHat0Y = 0x11;
 inline constexpr std::uint16_t absoluteMtSlot = 0x2f;
 inline constexpr std::uint16_t absoluteMtPositionX = 0x35;
 inline constexpr std::uint16_t absoluteMtPositionY = 0x36;
@@ -72,6 +78,28 @@ inline constexpr std::uint16_t buttonRight = 0x111;
 inline constexpr std::uint16_t buttonMiddle = 0x112;
 inline constexpr std::uint16_t buttonSide = 0x113;
 inline constexpr std::uint16_t buttonExtra = 0x114;
+inline constexpr std::array<std::uint16_t, 11> gamepadButtons {
+    0x130, 0x131, 0x133, 0x134, // BTN_A/B/X/Y, SDL's generic Linux mapping
+    0x136, 0x137,               // Left and right shoulders
+    0x13a, 0x13b, 0x13c,       // Select, start, mode
+    0x13d, 0x13e,              // Left and right stick clicks
+};
+inline constexpr std::int32_t gamepadAxisMaximum = 32767;
+struct GamepadAxis final {
+    std::uint16_t code;
+    std::int32_t minimum;
+    std::int32_t maximum;
+};
+inline constexpr std::array gamepadAxes {
+    GamepadAxis {absoluteX, -gamepadAxisMaximum, gamepadAxisMaximum},
+    GamepadAxis {absoluteY, -gamepadAxisMaximum, gamepadAxisMaximum},
+    GamepadAxis {absoluteRx, -gamepadAxisMaximum, gamepadAxisMaximum},
+    GamepadAxis {absoluteRy, -gamepadAxisMaximum, gamepadAxisMaximum},
+    GamepadAxis {absoluteZ, 0, gamepadAxisMaximum},
+    GamepadAxis {absoluteRz, 0, gamepadAxisMaximum},
+    GamepadAxis {absoluteHat0X, -1, 1},
+    GamepadAxis {absoluteHat0Y, -1, 1},
+};
 inline constexpr std::uint16_t buttonToolMouse = 0x146;
 /* The touchscreen's absolute range is 0..touchscreenAbsoluteMaximum on both
  * axes, the VNC touchscreen's range too. It does not depend on the display, so

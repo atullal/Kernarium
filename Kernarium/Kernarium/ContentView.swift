@@ -2,11 +2,13 @@
 
 import Combine
 import Foundation
+import GameController
 import GuestHostCore
 import MetalKit
 import SwiftUI
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var serialConsole = SerialConsoleController()
     @ObservedObject private var launcher = EmulatorLauncher.shared
     @ObservedObject private var backgroundSession = BackgroundSession.shared
@@ -15,12 +17,19 @@ struct ContentView: View {
     /// Whether the framebuffer holds the keyboard. Only the framebuffer
     /// mode sets it; the serial console's keyboard is its terminal's focus.
     @State private var framebufferKeyboardVisible = false
+    @State private var physicalInput = KernariumPhysicalInput()
     @State private var specialKeysExpanded = false
     @State private var settingsPresented = false
     /// Whether the window scene fills the screen. Until the view is in a
     /// scene, it is taken to be a window, which is the system's own default.
     @State private var sceneCoversScreen = false
     @Namespace private var floatingButtonNamespace
+
+    private var usesPhysicalInput: Bool {
+        launcher.isActive && !launcher.runningGuestIsAndroid &&
+            scenePhase == .active && guestViewMode == .framebuffer &&
+            !settingsPresented && spacePause.pause == nil
+    }
 
     var body: some View {
         ZStack(alignment: .trailing) {
@@ -31,11 +40,17 @@ struct ContentView: View {
 
                 GuestDisplayView(
                     keyboardVisible: $framebufferKeyboardVisible,
-                    scale: EmulatorLauncher.shared.displayScale
+                    scale: EmulatorLauncher.shared.displayScale,
+                    hardwareInput: usesPhysicalInput ? physicalInput.keyboard : nil,
+                    hardwareFocus: usesPhysicalInput
                 ) { view, geometry in
                     EmulatorLauncher.shared.start(view: view, geometry: geometry)
                 }
                 .opacity(guestViewMode == .framebuffer ? 1 : 0)
+                .ignoresSafeArea(
+                    .container, edges: sceneCoversScreen && launcher.displayScale == .native
+                        ? .all : []
+                )
                 .allowsHitTesting(guestViewMode == .framebuffer)
                 .accessibilityHidden(guestViewMode != .framebuffer)
                 .accessibilityIdentifier("framebufferView")
@@ -101,6 +116,7 @@ struct ContentView: View {
             floatingButtons
         }
         .ignoresSafeArea(.keyboard)
+        .statusBarHidden(sceneCoversScreen && launcher.displayScale == .native)
         .overlay {
             // Over the guest and its controls: the guest is not running.
             if let pause = spacePause.pause {
@@ -137,12 +153,22 @@ struct ContentView: View {
             )
         }
         .onDisappear {
+            physicalInput.setGamepadActive(false)
             serialConsole.stopObserving()
             GuestPersistence.shared.stopObserving()
             GuestPictureInPicture.shared.guestRunningChanged(false)
             // The screen is going: the guest is asked to write its storage
             // back and is then stopped, off the main actor.
             EmulatorLauncher.shared.stop()
+        }
+        .onChange(of: usesPhysicalInput, initial: true) { _, active in
+            physicalInput.setGamepadActive(active)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in
+            physicalInput.refreshController()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { _ in
+            physicalInput.refreshController()
         }
         .onReceive(
             NotificationCenter.default.publisher(
@@ -744,8 +770,8 @@ private struct PreparedBoot: Sendable {
     /// and grows a smaller one to it. 0 leaves an existing disk alone.
     let androidDataGiB: UInt32
 
-    init(rootfs: URL, overlay: URL) {
-        paths = [rootfs.path, overlay.path, nil, nil]
+    init(rootfs: URL, overlay: URL? = nil) {
+        paths = [rootfs.path, overlay?.path, nil, nil]
         androidBootMode = .automatic
         androidDataGiB = 0
     }
@@ -809,6 +835,7 @@ private func runGuest(
     guestMemoryMiB: UInt32,
     vCPUCount: UInt32,
     autoResizeGuest: Bool,
+    highRefresh: Bool,
     gpuBudget: GPUBudgetParameters
 ) -> Int32 {
     boot.withCPaths { paths in
@@ -821,6 +848,7 @@ private func runGuest(
         request.guest_processor_count = vCPUCount
         request.android_boot_mode = boot.androidBootMode.rawValue
         request.auto_resize_guest = autoResizeGuest ? 1 : 0
+        request.linux_high_refresh = highRefresh ? 1 : 0
         request.gpu_budget_application_mib = gpuBudget.applicationMiB
         request.gpu_budget_engine_mib = gpuBudget.engineMiB
         request.gpu_budget_headroom_mib = gpuBudget.headroomMiB
@@ -1031,9 +1059,19 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         }
         runMemoryMiB = configuration.guestMemoryMiB
         let stop = runBegan()
-        let size = GuestInputCoordinateSpace.boundedDisplaySize(
-            geometry.pixelSize
-        )
+        let displaySize: CGSize
+        if configuration.retinaMode, !configuration.autoResizeGuest,
+           let scene = view.window?.windowScene {
+            let native = scene.screen.nativeBounds.size
+            let shortSide = min(native.width, native.height)
+            let longSide = max(native.width, native.height)
+            displaySize = scene.effectiveGeometry.interfaceOrientation.isLandscape
+                ? CGSize(width: longSide, height: shortSide)
+                : CGSize(width: shortSide, height: longSide)
+        } else {
+            displaySize = geometry.pixelSize
+        }
+        let size = GuestInputCoordinateSpace.boundedDisplaySize(displaySize)
         let width = UInt32(size.width.rounded(.down))
         let height = UInt32(size.height.rounded(.down))
         view.setGuestDisplay(width: width, height: height)
@@ -1042,6 +1080,7 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         let vCPUCount = UInt32(configuration.vCPUCount)
         let dotsPerInch = geometry.dotsPerInch
         let autoResizeGuest = configuration.autoResizeGuest
+        let highRefresh = configuration.highRefresh
         // The run occupies its thread for the guest's whole life and the GPU
         // service reaches the main queue while it starts, so it must not be the
         // main thread. Own the thread outright rather than depending on where a
@@ -1059,6 +1098,7 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
                     guestMemoryMiB: guestMemoryMiB,
                     vCPUCount: vCPUCount,
                     autoResizeGuest: autoResizeGuest,
+                    highRefresh: highRefresh,
                     gpuBudget: gpuBudget
                 )
             }
@@ -1096,9 +1136,15 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         return run()
     }
 
-    /// A plain image boots read-only under a disposable overlay disk, which is
-    /// recreated every launch and holds no state worth keeping.
+    /// Starter disks persist guest changes. Filesystem images use a fresh overlay.
     private func prepareImageBoot(rootfs: URL) -> PreparedBoot? {
+        if rootfs.pathExtension.lowercased() == RootfsImage.starterDiskExtension {
+            guard FileManager.default.isWritableFile(atPath: rootfs.path) else {
+                print("Kernarium: starter disk is not writable")
+                return nil
+            }
+            return PreparedBoot(rootfs: rootfs)
+        }
         if rootfs.pathExtension.lowercased() == "ext4" {
             do {
                 try FileManager.default.setAttributes(

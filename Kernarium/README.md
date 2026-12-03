@@ -159,6 +159,11 @@ to the image. The KDE, Phrog and postmarketOS images Kernarium boots carry
 that setup ([`tools/rootfs/desktop`](../tools/rootfs/desktop/README.md)); the
 unified `rootfs.erofs` carries none of it and boots to its own defaults.
 
+A writable Linux starter disk (`.img`) boots its first GPT partition as
+the ext4 root filesystem. Files installed in the guest stay on that disk
+between runs. Use the [starter image tools](../tools/rootfs/starter/README.md)
+to build or grow the disk.
+
 ## Automation runs
 
 The release runtime accepts no host payload and carries no test campaign.
@@ -351,7 +356,11 @@ scene manifest does not support multiple scenes.
 
 ### Display refresh rate
 
-The guest's display has one mode, 60 Hz. When the boot request carries
+The guest's display has one mode, 60 Hz by default. For a Linux guest,
+**Allow 120 Hz in Linux** in Hardware settings requests the 120 Hz mode
+described below. This also uses the iPad's adaptive presentation pacing.
+
+When an Android boot request carries
 `KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH` (runtime API 44), the runtime
 decides once, at boot, whether this run has 120 Hz (`grantedRefreshRate` of
 `NativeDisplay`): the boot view's own screen must show at least 100 frames

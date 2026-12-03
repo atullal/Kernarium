@@ -25,6 +25,7 @@ enum class DeviceKind {
     hardwareKeyboard,
     mouse,
     pointer,
+    gamepad,
 };
 
 /* Whether the host plugs and unplugs a device of this kind. */

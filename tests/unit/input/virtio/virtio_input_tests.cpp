@@ -112,6 +112,34 @@ void touchscreenConfigurationIsDirectWithAFixedRange()
     require(tool.value.absolute.maximum == 2);
 }
 
+void gamepadAdvertisesStickTriggerAndDpadRanges()
+{
+    VirtioInputDevice device(DeviceKind::gamepad, std::make_shared<EventQueue>());
+    select(device, protocol::configEventBits, protocol::eventKey);
+    const auto keys = configuration(device);
+    require(bit(keys, 0x130)); // BTN_SOUTH
+    require(bit(keys, 0x13b)); // BTN_START
+    require(!bit(keys, protocol::buttonTouch));
+
+    select(device, protocol::configEventBits, protocol::eventAbsolute);
+    const auto axes = configuration(device);
+    require(bit(axes, protocol::absoluteRx));
+    require(bit(axes, protocol::absoluteZ));
+    require(bit(axes, protocol::absoluteHat0Y));
+
+    const auto requireRange = [&](std::uint8_t axis, std::int32_t minimum,
+                                  std::int32_t maximum) {
+        select(device, protocol::configAbsoluteInfo, axis);
+        const auto config = configuration(device);
+        require(config.size == sizeof(protocol::InputAbsoluteInfo));
+        require(static_cast<std::int32_t>(config.value.absolute.minimum) == minimum);
+        require(static_cast<std::int32_t>(config.value.absolute.maximum) == maximum);
+    };
+    requireRange(protocol::absoluteRx, -32767, 32767);
+    requireRange(protocol::absoluteZ, 0, 32767);
+    requireRange(protocol::absoluteHat0Y, -1, 1);
+}
+
 std::int32_t value(
     const uml::input::virtio::TouchscreenReport& report,
     std::uint16_t type,
@@ -1642,6 +1670,7 @@ void nothingButAPlugAnUnplugOrAFirstBufferRaisesAConfigurationChange()
 int main()
 {
     touchscreenConfigurationIsDirectWithAFixedRange();
+    gamepadAdvertisesStickTriggerAndDpadRanges();
     multipleContactsMoveAndLiftIndependently();
     tenContactsAndTrackingIdWrapKeepLiveIdsUnique();
     liftingAtTheViewportEdgeDeliversTheFinalMovementBeforeUp();

@@ -50,9 +50,8 @@ struct GuestDisplayView: UIViewControllerRepresentable {
     /// uses it to put them away when a touch lands on the guest instead.
     var touchDidBegin: (@MainActor () -> Void)?
     /// The hardware keyboard and mouse. A display with one takes the keys the
-    /// system delivers to it and the system pointer's hover, buttons and
-    /// scroll; a display without leaves them to the system, as Kernarium's
-    /// does.
+    /// system delivers to it and can route the system pointer's hover,
+    /// buttons and scroll.
     var hardwareInput: GuestHardwareInput?
     /// Whether the display holds the keyboard focus the hardware keys need:
     /// the application says no while a sheet or an alert has the keys.
@@ -93,11 +92,9 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         view.scale = scale
         view.hardwareInput = hardwareInput
         view.applyAccessibility(accessibility)
-        if let keyboardVisible {
-            view.setKeyboardVisible(keyboardVisible.wrappedValue)
-        } else {
-            view.setHardwareFocus(hardwareFocus)
-        }
+        view.setHardwareFocus(
+            hardwareFocus, textKeyboardVisible: keyboardVisible?.wrappedValue ?? false
+        )
         view.reportLayout()
     }
 
@@ -204,6 +201,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     private var touchContacts = GuestTouchContacts<ObjectIdentifier>()
     private var guestContentSize: CGSize?
     private var hardwareFocusWanted = false
+    private(set) var textKeyboardVisible = false
     private var hoverRecognizer: UIHoverGestureRecognizer?
     private var scrollRecognizers: [UIPanGestureRecognizer] = []
     private var pointerInteraction: UIPointerInteraction?
@@ -377,14 +375,6 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         isAccessibilityElement ? true : super.accessibilityActivate()
     }
 
-    func setKeyboardVisible(_ visible: Bool) {
-        if visible {
-            becomeFirstResponder()
-        } else {
-            resignFirstResponder()
-        }
-    }
-
     // MARK: Touches
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -549,7 +539,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         if window == nil {
             cancelTrackedTouches()
             hardwareInput?.releaseAll()
-        } else if hardwareFocusWanted {
+        } else if hardwareFocusWanted || textKeyboardVisible {
             claimHardwareFocus()
         }
         if window != nil, appliedAccessibility?.takesFocus == true, !focusWasAllowed {
@@ -563,10 +553,12 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     /// Becoming first responder of a view that takes no text shows no
     /// keyboard, so the display holds it whenever the guest is on screen and
     /// nothing else (a sheet, an alert) needs the keys.
-    func setHardwareFocus(_ wanted: Bool) {
-        guard hardwareInput != nil || !wanted else { return }
-        hardwareFocusWanted = wanted
-        if wanted {
+    func setHardwareFocus(_ wanted: Bool, textKeyboardVisible: Bool = false) {
+        hardwareFocusWanted = wanted && hardwareInput != nil
+        let keyboardChanged = self.textKeyboardVisible != textKeyboardVisible
+        self.textKeyboardVisible = textKeyboardVisible
+        if hardwareFocusWanted || textKeyboardVisible {
+            if keyboardChanged && isFirstResponder { reloadInputViews() }
             claimHardwareFocus()
         } else if isFirstResponder {
             resignFirstResponder()
@@ -751,6 +743,10 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 /// keyboard map, by character. Andarium's view takes no text, and its keys
 /// are positions (`GuestHardwareInput`).
 final class TextGuestMetalView: GuestMetalView, UIKeyInput {
+    // Keep physical keys focused with the on-screen keyboard dismissed.
+    private let hiddenKeyboard = UIView(frame: .zero)
+    override var inputView: UIView? { textKeyboardVisible ? nil : hiddenKeyboard }
+
     var hasText: Bool { true }
     var keyboardType: UIKeyboardType = .asciiCapable
     var autocorrectionType: UITextAutocorrectionType = .no

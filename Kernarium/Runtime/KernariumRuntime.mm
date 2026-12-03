@@ -63,6 +63,7 @@
 #include "gpu/protocol.hpp"
 #include "input/virtio/hardware_input.hpp"
 #include "input/virtio/hardware_input_run.hpp"
+#include "input/virtio/hid_keyboard.hpp"
 #include "input/virtio/registration_summary.hpp"
 #include "input/virtio/in_process_service.hpp"
 #include "input/virtio/touchscreen.hpp"
@@ -202,6 +203,7 @@ std::mutex activeInputMutex;
 uml::input::virtio::InProcessInputService* activeTouchscreen;
 uml::input::virtio::Touchscreen touchscreenContacts;
 uml::input::virtio::InProcessInputService* activeKeyboard;
+uml::input::virtio::InProcessInputService* activeGamepad;
 /* The way into the running guest's vsock device. Callers copy the pointer and
  * open their stream without the mutex, which an open can hold for seconds. */
 std::mutex activeVsockMutex;
@@ -1002,12 +1004,14 @@ class ActiveInputRegistration final {
 public:
     ActiveInputRegistration(
         uml::input::virtio::InProcessInputService& touchscreen,
-        uml::input::virtio::InProcessInputService& keyboard)
+        uml::input::virtio::InProcessInputService& keyboard,
+        uml::input::virtio::InProcessInputService* gamepad)
     {
         std::lock_guard lock(activeInputMutex);
         touchscreenContacts = {};
         activeTouchscreen = &touchscreen;
         activeKeyboard = &keyboard;
+        activeGamepad = gamepad;
     }
 
     ~ActiveInputRegistration()
@@ -1015,6 +1019,7 @@ public:
         std::lock_guard lock(activeInputMutex);
         activeTouchscreen = nullptr;
         activeKeyboard = nullptr;
+        activeGamepad = nullptr;
     }
 
     ActiveInputRegistration(const ActiveInputRegistration&) = delete;
@@ -1279,7 +1284,13 @@ bool usableFile(const char* path)
     return std::filesystem::is_regular_file(path, error) && !error;
 }
 
-bool ext4Rootfs(const char* path)
+enum class LinuxRootfs {
+    erofs,
+    sealedExt4,
+    starterDisk,
+};
+
+LinuxRootfs linuxRootfsKind(const char* path)
 {
     std::string extension = std::filesystem::path {path}.extension().string();
     std::transform(
@@ -1289,13 +1300,15 @@ bool ext4Rootfs(const char* path)
         [](unsigned char character) {
             return static_cast<char>(std::tolower(character));
         });
-    return extension == ".ext4";
+    if (extension == ".ext4")
+        return LinuxRootfs::sealedExt4;
+    if (extension == ".img")
+        return LinuxRootfs::starterDisk;
+    return LinuxRootfs::erofs;
 }
 
 bool immutableExt4Rootfs(const char* path)
 {
-    if (!ext4Rootfs(path))
-        return true;
     std::error_code error;
     const auto permissions = std::filesystem::status(path, error).permissions();
     if (error)
@@ -1476,15 +1489,18 @@ std::string fbconFontArgument(uint32_t dotsPerInch)
         : "fbcon=font:VGA8x16";
 }
 
-/* A Linux guest boots the embedded base archive and a segment holding the
- * generic per-run /init and these parameters: the image read-only beneath an
- * overlay whose writable layer is a fresh ext4 filesystem on the overlay
- * disk, ubd1, and then the image's own init. Kernarium/README.md and
- * tools/rootfs/boot-ramdisk/README.md own the contract. */
-std::string bootParameters(bool ext4Image)
+/* Starter disks mount their first partition read-write. Filesystem images
+ * mount beneath a fresh overlay on ubd1. */
+std::string bootParameters(LinuxRootfs kind)
 {
+    if (kind == LinuxRootfs::starterDisk)
+        return "UML_BOOT_ROOT=/dev/ubda1\n"
+               "UML_BOOT_ROOT_TYPE=ext4\n"
+               "UML_BOOT_UPPER=none\n"
+               "UML_BOOT_GROW=1\n"
+               "UML_BOOT_ENTRY=/sbin/init\n";
     std::string parameters {"UML_BOOT_ROOT=/dev/ubda\nUML_BOOT_ROOT_TYPE="};
-    parameters.append(ext4Image ? "ext4" : "erofs");
+    parameters.append(kind == LinuxRootfs::sealedExt4 ? "ext4" : "erofs");
     parameters.append(
         "\nUML_BOOT_UPPER=ext4\n"
         "UML_BOOT_UPPER_DEVICE=/dev/ubdb\n"
@@ -1500,7 +1516,7 @@ class RunInitrd final {
 public:
     /* `payload` is a padded newc segment appended after the runtime's own,
      * whose files replace the runtime's. */
-    RunInitrd(bool ext4Image, std::span<const std::byte> payload)
+    RunInitrd(LinuxRootfs kind, std::span<const std::byte> payload)
     {
         const std::filesystem::path directory {
             NSTemporaryDirectory().fileSystemRepresentation};
@@ -1532,7 +1548,7 @@ public:
                     uml_boot_init_end - uml_boot_init_start)}),
             0755,
             0);
-        const std::string parameters = bootParameters(ext4Image);
+        const std::string parameters = bootParameters(kind);
         archive.addFile(
             "/boot.env",
             std::as_bytes(std::span {parameters.data(), parameters.size()}),
@@ -1620,7 +1636,7 @@ struct GuestRequest final {
 #else
     std::string rootfsPath;
     std::string overlayPath;
-    bool derivativeRootfs {};
+    LinuxRootfs rootfsKind {};
     /* The run's initrd and the systemd target, both fixed for the launch. */
     std::string initrdArgument;
     std::string systemdUnit;
@@ -1946,6 +1962,7 @@ private:
 #endif
         std::unique_ptr<uml::input::virtio::InProcessInputService> touchscreen;
         std::unique_ptr<uml::input::virtio::InProcessInputService> keyboard;
+        std::unique_ptr<uml::input::virtio::InProcessInputService> gamepad;
         std::unique_ptr<uml::gpu::InProcessVhostUserService> audio;
         std::unique_ptr<uml::gpu::InProcessVhostUserService> video;
         std::unique_ptr<uml::gpu::InProcessVhostUserService> videoEncoder;
@@ -2047,7 +2064,8 @@ private:
         arguments.emplace_back("console=ttyS0");
         arguments.emplace_back(fbconFontArgument(request_.dotsPerInch));
         arguments.emplace_back(boot->console->kernelArgument());
-        arguments.emplace_back("ubd1=" + request_.overlayPath);
+        if (request_.rootfsKind != LinuxRootfs::starterDisk)
+            arguments.emplace_back("ubd1=" + request_.overlayPath);
 #endif
         arguments.emplace_back(uml::gpu::virtioDeviceArgument(
             gpu_.takeConnectionName(),
@@ -2093,6 +2111,13 @@ private:
         arguments.emplace_back(uml::gpu::virtioDeviceArgument(
             boot->vsock->service->takeConnectionName(),
             uml::vsock::protocol::deviceId));
+#if !KERNARIUM_RUNTIME_ANDROID_GUEST
+        boot->gamepad = std::make_unique<uml::input::virtio::InProcessInputService>(
+            uml::input::virtio::DeviceKind::gamepad);
+        arguments.emplace_back(uml::gpu::virtioDeviceArgument(
+            boot->gamepad->takeConnectionName(),
+            uml::input::virtio::protocol::deviceId));
+#endif
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         /* Present in every Android launch, with or without a position, so the
          * guest's /dev/gnss0 always exists; it is found by class, never by the
@@ -2237,8 +2262,10 @@ private:
 #else
         /* A sealed ext4 derivative is attached read-only; the per-run /init
          * mounts either kind of image beneath the overlay. */
-        if (request_.derivativeRootfs)
+        if (request_.rootfsKind == LinuxRootfs::sealedExt4)
             arguments.emplace_back("ubd0cr=" + request_.rootfsPath);
+        else if (request_.rootfsKind == LinuxRootfs::starterDisk)
+            arguments.emplace_back("ubd0=" + request_.rootfsPath);
         arguments.emplace_back("systemd.unit=" + request_.systemdUnit);
         arguments.emplace_back("plymouth.enable=0");
 #endif
@@ -2247,7 +2274,8 @@ private:
             boot->pointers.push_back(argument.c_str());
         requireKernelCommandLineFits(boot->pointers);
         boot->consoleRegistration.emplace(*boot->console);
-        boot->inputRegistration.emplace(*boot->touchscreen, *boot->keyboard);
+        boot->inputRegistration.emplace(
+            *boot->touchscreen, *boot->keyboard, boot->gamepad.get());
         boot->vsockRegistration.emplace(boot->vsock->endpoint);
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         boot->gnssRegistration.emplace(boot->gnss->endpoint);
@@ -2559,6 +2587,17 @@ int runtimeRun(
         }
         GuestRequest request;
         std::uint32_t grantedRefreshRate = 60;
+#if !KERNARIUM_RUNTIME_ANDROID_GUEST
+        if (boot->struct_size >=
+                offsetof(kernarium_runtime_boot, linux_high_refresh) +
+                    sizeof(boot->linux_high_refresh) &&
+            boot->linux_high_refresh == 1U) {
+            grantedRefreshRate = uml::gpu::NativeDisplay::grantedRefreshRate(
+                120U, (__bridge void*)view, width, height);
+            std::fprintf(stderr, "Kernarium: Linux display mode %u Hz\n",
+                         grantedRefreshRate);
+        }
+#endif
         request.adbPublicKey = std::move(adbPublicKey);
         request.timeZone = std::move(timeZone);
         if (boot->struct_size >= bootSizeBeforeJit &&
@@ -2738,15 +2777,21 @@ int runtimeRun(
 #else
         const char* rootfsPath = boot->rootfs_path;
         const char* overlayPath = boot->overlay_path;
-        if (!usableFile(rootfsPath) || !immutableExt4Rootfs(rootfsPath) ||
-            !usableFile(overlayPath)) {
+        if (!usableFile(rootfsPath)) {
+            std::fputs("Kernarium: invalid rootfs path\n", stderr);
+            return -UML_EMULATOR_INVALID_ARGUMENT;
+        }
+        const auto kind = linuxRootfsKind(rootfsPath);
+        const bool usesOverlay = kind != LinuxRootfs::starterDisk;
+        if ((kind == LinuxRootfs::sealedExt4 && !immutableExt4Rootfs(rootfsPath)) ||
+            (usesOverlay && !usableFile(overlayPath))) {
             std::fputs("Kernarium: invalid rootfs or overlay path\n", stderr);
             return -UML_EMULATOR_INVALID_ARGUMENT;
         }
         /* Both are named in UBD kernel arguments, which cannot carry a path
          * with whitespace, a quote, a comma or a colon as itself. */
         if (!uml::block::usable_ubd_path(rootfsPath) ||
-            !uml::block::usable_ubd_path(overlayPath)) {
+            (usesOverlay && !uml::block::usable_ubd_path(overlayPath))) {
             std::fprintf(
                 stderr,
                 "Kernarium: %s cannot be named on the kernel command line; "
@@ -2756,8 +2801,9 @@ int runtimeRun(
             return -UML_EMULATOR_INVALID_ARGUMENT;
         }
         request.rootfsPath = rootfsPath;
-        request.overlayPath = overlayPath;
-        request.derivativeRootfs = ext4Rootfs(rootfsPath);
+        if (usesOverlay)
+            request.overlayPath = overlayPath;
+        request.rootfsKind = kind;
 #endif
         /* A stop asked for before this run is not carried into it, and the
          * disposition every later run of the library returns to is set before
@@ -2893,7 +2939,7 @@ int runtimeRun(
                         ? "graphical.target"
                         : automation->systemdUnit().c_str());
             const RunInitrd initrd {
-                request.derivativeRootfs,
+                request.rootfsKind,
                 automation ? automation->payload()
                            : std::span<const std::byte> {}};
             request.automation = automation.get();
@@ -2902,7 +2948,7 @@ int runtimeRun(
                 ? automation->systemdUnit()
                 : std::string {"graphical.target"};
 #else
-            const RunInitrd initrd {request.derivativeRootfs, {}};
+            const RunInitrd initrd {request.rootfsKind, {}};
             request.systemdUnit = "graphical.target";
 #endif
             request.initrdArgument = initrd.kernelArgument();
@@ -3157,7 +3203,7 @@ void wakeGuestAsync()
     });
 }
 
-void runtimeSendKey(uint16_t code, int pressed)
+bool sendGuestKey(uint16_t code, int pressed)
 {
     namespace input = uml::input::virtio::protocol;
     const std::array events {
@@ -3175,18 +3221,23 @@ void runtimeSendKey(uint16_t code, int pressed)
     {
         std::lock_guard lock(activeInputMutex);
         if (activeKeyboard == nullptr)
-            return;
+            return false;
         activeKeyboard->send(events);
     }
     /* A guest that suspended itself, as Android does once its display is off,
      * holds the key until something wakes it. A key-down wakes it, as a phone
      * wakes to its keyboard, and a touch does not; see KeyWakePolicy. The wake
      * can wait on the guest's console, so it leaves this thread. */
-    if (!keyWakePolicy.shouldWake(
+    if (keyWakePolicy.shouldWake(
             code == input::keyPower, pressed != 0,
             std::chrono::steady_clock::now()))
-        return;
-    wakeGuestAsync();
+        wakeGuestAsync();
+    return true;
+}
+
+void runtimeSendKey(uint16_t code, int pressed)
+{
+    (void)sendGuestKey(code, pressed);
 }
 
 /* A game controller's button went down: the same wake as a key's, under the
@@ -3755,11 +3806,51 @@ int runtimeSetInputConnected(int device, int connected)
 
 int runtimeSendKeyboardUsage(uint32_t usage, int pressed)
 {
+#if KERNARIUM_RUNTIME_ANDROID_GUEST
     const auto input = currentHardwareInput();
     if (input == nullptr)
         return -ENODEV;
     if (input->keyUsage(usage, pressed != 0))
         wakeGuestForHardwareInput();
+    return 0;
+#else
+    const auto code = uml::input::virtio::hid::linuxKey(usage);
+    if (!uml::input::virtio::protocol::keyboardAdvertisesKey(code))
+        return 0;
+    return sendGuestKey(code, pressed) ? 0 : -ENODEV;
+#endif
+}
+
+int runtimeSendGamepad(const kernarium_runtime_gamepad_report* report)
+{
+    if (report == nullptr)
+        return -EINVAL;
+    namespace input = uml::input::virtio::protocol;
+    const std::array<int32_t, input::gamepadAxes.size()> axes {
+        report->left_x, report->left_y, report->right_x, report->right_y,
+        report->left_trigger, report->right_trigger, report->dpad_x,
+        report->dpad_y,
+    };
+    std::array<input::InputEvent, input::gamepadButtons.size() + axes.size() + 1>
+        events;
+    for (std::size_t i = 0; i < input::gamepadButtons.size(); ++i) {
+        events[i] = {
+            input::eventKey, input::gamepadButtons[i],
+            (report->buttons & (1U << i)) != 0 ? 1 : 0,
+        };
+    }
+    for (std::size_t i = 0; i < axes.size(); ++i) {
+        const auto& axis = input::gamepadAxes[i];
+        events[input::gamepadButtons.size() + i] = {
+            input::eventAbsolute, axis.code,
+            std::clamp(axes[i], axis.minimum, axis.maximum),
+        };
+    }
+    events.back() = {input::eventSynchronize, input::synchronizeReport, 0};
+    std::lock_guard lock(activeInputMutex);
+    if (activeGamepad == nullptr)
+        return -ENODEV;
+    activeGamepad->send(events);
     return 0;
 }
 
@@ -3908,6 +3999,7 @@ const kernarium_runtime_api runtimeApi {
     .read_gpu_waiters = runtimeReadGpuWaiters,
     .set_audio_cushion = runtimeSetAudioCushion,
     .audio_cushion_command = runtimeAudioCushionCommand,
+    .send_gamepad = runtimeSendGamepad,
 };
 
 } // namespace

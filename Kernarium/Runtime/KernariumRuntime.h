@@ -12,8 +12,8 @@
  * the end of the table; 54 adds set_background_qos at the end of the table;
  * 55 adds set_audio_media_paused at the end of the table; 56 adds
  * read_gpu_waiters at the end of the table; 57 adds set_audio_cushion and
- * audio_cushion_command at the end of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 57U
+ * audio_cushion_command; 58 adds send_gamepad and the Linux refresh request. */
+#define KERNARIUM_RUNTIME_API_VERSION 58U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -116,7 +116,8 @@ enum {
     KERNARIUM_RUNTIME_ANDROID_CAMERA_LIVE = 1,
 };
 
-/* A boot request. Linux guests supply rootfs_path and overlay_path. Android
+/* A boot request. Linux guests supply rootfs_path and, for filesystem images,
+ * overlay_path. Starter (.img) disks use rootfs_path alone. Android
  * guests supply the release directory (guest/system.img, the read-only system
  * disk; guest/partition-layout.json; boot/kernel-command-line.txt), the path of
  * the instance's writable data disk, and the desired boot mode. The runtime
@@ -288,6 +289,9 @@ typedef struct kernarium_runtime_boot {
     uint32_t android_root;
     uint32_t android_safe_mode;
     const char* android_display_edges;
+    /* Request an adaptive display up to 120 Hz for Linux on supported iPads.
+     * Zero or an older request keeps the default display mode. */
+    uint32_t linux_high_refresh;
 } kernarium_runtime_boot;
 
 /* The value of kernarium_runtime_boot.use_jit. */
@@ -1060,12 +1064,39 @@ typedef int (*kernarium_runtime_set_input_connected_function)(
 /* A key of the keyboard, by its position: the usage on the HID Keyboard/Keypad
  * page (0x04 is A, 0xe3 the left Command key), which the runtime turns into
  * the Linux key code a USB keyboard with that usage would send. Android's own
- * key layout turns it into a character. The keyboard has no auto-repeat, as
- * Android repeats keys itself. A key going down wakes a guest that suspended
- * itself, at most once a second. Returns 0 or -ENODEV. */
+ * key layout turns it into a character. Linux receives supported keys on its
+ * existing keyboard. A key going down wakes a guest that suspended itself,
+ * at most once a second. Returns 0 or -ENODEV. */
 typedef int (*kernarium_runtime_send_keyboard_usage_function)(
     uint32_t usage,
     int pressed);
+
+enum {
+    KERNARIUM_GAMEPAD_SOUTH = 1U << 0,
+    KERNARIUM_GAMEPAD_EAST = 1U << 1,
+    KERNARIUM_GAMEPAD_WEST = 1U << 2,
+    KERNARIUM_GAMEPAD_NORTH = 1U << 3,
+    KERNARIUM_GAMEPAD_LEFT_SHOULDER = 1U << 4,
+    KERNARIUM_GAMEPAD_RIGHT_SHOULDER = 1U << 5,
+    KERNARIUM_GAMEPAD_SELECT = 1U << 6,
+    KERNARIUM_GAMEPAD_START = 1U << 7,
+    KERNARIUM_GAMEPAD_MODE = 1U << 8,
+    KERNARIUM_GAMEPAD_LEFT_STICK = 1U << 9,
+    KERNARIUM_GAMEPAD_RIGHT_STICK = 1U << 10,
+};
+
+/* One Linux gamepad report. Sticks use -32767..32767; triggers use 0..32767;
+ * the D-pad uses -1..1. For Y axes, up is negative. */
+typedef struct kernarium_runtime_gamepad_report {
+    uint32_t buttons;
+    int16_t left_x, left_y, right_x, right_y;
+    uint16_t left_trigger, right_trigger;
+    int8_t dpad_x, dpad_y;
+} kernarium_runtime_gamepad_report;
+
+/* Returns 0, -ENODEV without a running Linux guest, or -EINVAL for NULL. */
+typedef int (*kernarium_runtime_send_gamepad_function)(
+    const kernarium_runtime_gamepad_report* report);
 
 /* The pointer at (x, y), in the touchscreen's range 0 through
  * KERNARIUM_RUNTIME_TOUCH_MAXIMUM on both axes (see send_touch) over the guest's
@@ -1561,6 +1592,7 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_read_gpu_waiters_function read_gpu_waiters;
     kernarium_runtime_set_audio_cushion_function set_audio_cushion;
     kernarium_runtime_audio_cushion_command_function audio_cushion_command;
+    kernarium_runtime_send_gamepad_function send_gamepad;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

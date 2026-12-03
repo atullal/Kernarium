@@ -38,6 +38,7 @@ struct EmulatorConfiguration: Equatable {
     static let overlaySizeEnvironmentKey = "KERNARIUM_OVERLAY_SIZE_GIB"
     static let androidDiskSizeEnvironmentKey = "KERNARIUM_ANDROID_DISK_SIZE_GIB"
     static let retinaEnvironmentKey = "KERNARIUM_RETINA_MODE"
+    static let highRefreshEnvironmentKey = "KERNARIUM_HIGH_REFRESH"
     static let autoResizeGuestEnvironmentKey = "KERNARIUM_GPU_AUTO_RESIZE"
     // The three launch parameters of the host GPU's fixed budget
     // B = max(L - A - G - E - S, 352 MiB): A, the application's own
@@ -117,6 +118,7 @@ struct EmulatorConfiguration: Equatable {
     var retinaMode: Bool
     var autoResizeGuest: Bool
     var androidBootMode: AndroidBootMode
+    var highRefresh = false
     var gpuBudgetApplicationMiB = defaultGPUBudgetApplicationMiB
     var gpuBudgetEngineMiB = defaultGPUBudgetEngineMiB
     var gpuBudgetHeadroomMiB = defaultGPUBudgetHeadroomMiB
@@ -173,12 +175,10 @@ struct EmulatorConfiguration: Equatable {
         max(ProcessInfo.processInfo.processorCount, 1)
     }
 
-    /// The most vCPUs the settings offer, the default, and the most
-    /// `KERNARIUM_VCPU_COUNT` can state on a device with this many physical
-    /// cores: every core, at most the count the memory budget is measured for
-    /// (`GuestProcessorLimit`).
+    /// Keep the measured default and allow one extra vCPU on hosts with nine
+    /// or more cores. The runtime budgets another executor for that vCPU.
     static func maximumVCPUCount(physicalProcessorCount: Int) -> Int {
-        GuestProcessorLimit.vCPUs(physicalProcessorCount: physicalProcessorCount)
+        min(max(physicalProcessorCount, 1), 9)
     }
 
     static func load(defaults: UserDefaults = .standard) -> Self {
@@ -218,7 +218,10 @@ struct EmulatorConfiguration: Equatable {
                 ? fallback
                 : defaults.bool(forKey: key)
         }
-        let storedVCPUCount = stored(Key.vCPUCount, maximumVCPUCount)
+        let defaultVCPUCount = GuestProcessorLimit.vCPUs(
+            physicalProcessorCount: physicalProcessorCount
+        )
+        let storedVCPUCount = stored(Key.vCPUCount, defaultVCPUCount)
         let storedOverlaySizeGiB = stored(
             Key.overlaySizeGiB, defaultOverlaySizeGiB
         )
@@ -229,9 +232,6 @@ struct EmulatorConfiguration: Equatable {
             forKey: Key.rootfsFilename
         ) ?? RootfsImage.defaultFilename
         let storedRetinaMode = stored(Key.retinaMode, defaultRetinaMode)
-        let storedAutoResizeGuest = stored(
-            Key.autoResizeGuest, defaultAutoResizeGuest
-        )
         let storedAndroidBootMode = AndroidBootMode(
             rawValue: UInt32(clamping: stored(
                 Key.androidBootMode, Int(defaultAndroidBootMode.rawValue)
@@ -264,6 +264,12 @@ struct EmulatorConfiguration: Equatable {
         let environmentRetinaMode = environmentFlag(retinaEnvironmentKey)
         let environmentAutoResizeGuest = environmentFlag(
             autoResizeGuestEnvironmentKey
+        )
+        let retinaMode = environmentRetinaMode ?? storedRetinaMode
+        let highRefresh = environmentFlag(highRefreshEnvironmentKey) ??
+            stored(Key.highRefresh, false)
+        let autoResizeGuest = environmentAutoResizeGuest ?? stored(
+            Key.autoResizeGuest, defaultAutoResizeGuest && !(retinaMode && highRefresh)
         )
         let environmentAndroidBootMode = environment[
             AndroidBootMode.environmentKey
@@ -314,10 +320,10 @@ struct EmulatorConfiguration: Equatable {
                 androidDiskSizeRangeGiB.upperBound
             ),
             rootfsFilename: rootfsFilename,
-            retinaMode: environmentRetinaMode ?? storedRetinaMode,
-            autoResizeGuest: environmentAutoResizeGuest ??
-                storedAutoResizeGuest,
+            retinaMode: retinaMode,
+            autoResizeGuest: autoResizeGuest,
             androidBootMode: environmentAndroidBootMode ?? storedAndroidBootMode,
+            highRefresh: highRefresh,
             gpuBudgetApplicationMiB: gpuBudgetApplicationMiB,
             gpuBudgetEngineMiB: gpuBudgetEngineMiB,
             gpuBudgetHeadroomMiB: gpuBudgetHeadroomMiB
@@ -341,6 +347,7 @@ struct EmulatorConfiguration: Equatable {
             forKey: Key.rootfsFilename
         )
         defaults.set(retinaMode, forKey: Key.retinaMode)
+        defaults.set(highRefresh, forKey: Key.highRefresh)
         defaults.set(autoResizeGuest, forKey: Key.autoResizeGuest)
         defaults.set(androidBootMode.rawValue, forKey: Key.androidBootMode)
     }
@@ -388,6 +395,7 @@ struct EmulatorConfiguration: Equatable {
         static let androidDiskSizeGiB = "emulator.androidDiskSizeGiB"
         static let rootfsFilename = "emulator.rootfsFilename"
         static let retinaMode = "emulator.retinaMode"
+        static let highRefresh = "emulator.highRefresh"
         static let autoResizeGuest = "emulator.autoResizeGuest"
         static let androidBootMode = "emulator.androidBootMode"
     }
@@ -417,6 +425,7 @@ enum RootfsImage {
     /// settings store no name: a stored name, `rootfs.erofs` included, is kept.
     static let defaultFilename = "kde-20260929-r2.erofs"
     static let environmentKey = "KERNARIUM_ROOTFS"
+    static let starterDiskExtension = "img"
 
     nonisolated static var documentsDirectory: URL {
         FileManager.default.urls(
@@ -443,6 +452,7 @@ enum RootfsImage {
               (filename as NSString).lastPathComponent == filename,
               namesOnKernelCommandLine(filename),
               pathExtension == "erofs" || pathExtension == "ext4" ||
+                  pathExtension == starterDiskExtension ||
                   pathExtension == GuestBundle.pathExtension
         else {
             return nil

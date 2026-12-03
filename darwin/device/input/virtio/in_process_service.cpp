@@ -21,6 +21,8 @@ const char* threadName(DeviceKind kind) noexcept
         return "uml-mouse";
     case DeviceKind::pointer:
         return "uml-pointer";
+    case DeviceKind::gamepad:
+        return "uml-gamepad";
     }
     return "uml-input";
 }

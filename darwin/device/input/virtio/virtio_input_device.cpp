@@ -62,6 +62,9 @@ constexpr KindInfo kindInfo(DeviceKind kind) noexcept
     case DeviceKind::pointer:
         return {"Virtio pointer", "Kernarium Pointer", "kernarium-pointer-0",
                 5};
+    case DeviceKind::gamepad:
+        return {"Virtio gamepad", "Kernarium Gamepad", "kernarium-gamepad-0",
+                6};
     }
     return {"Virtio input", "Kernarium Input", "kernarium-input-0", 0};
 }
@@ -620,10 +623,11 @@ namespace {
 
 void setRange(
     protocol::InputConfig& config,
-    std::uint32_t maximum)
+    std::uint32_t maximum,
+    std::uint32_t minimum = 0)
 {
     const protocol::InputAbsoluteInfo info {
-        .minimum = 0,
+        .minimum = minimum,
         .maximum = maximum,
         .fuzz = 0,
         .flat = 0,
@@ -726,6 +730,17 @@ void pointerEventBits(protocol::InputConfig& config, std::uint8_t subselect)
     }
 }
 
+void gamepadEventBits(protocol::InputConfig& config, std::uint8_t subselect)
+{
+    if (subselect == protocol::eventKey) {
+        for (const auto button : protocol::gamepadButtons)
+            setBit(config.value.bitmap, button);
+    } else if (subselect == protocol::eventAbsolute) {
+        for (const auto& axis : protocol::gamepadAxes)
+            setBit(config.value.bitmap, axis.code);
+    }
+}
+
 } // namespace
 
 protocol::InputConfig VirtioInputDevice::selectedConfiguration() const
@@ -782,13 +797,23 @@ protocol::InputConfig VirtioInputDevice::selectedConfiguration() const
         case DeviceKind::pointer:
             pointerEventBits(config, subselect_);
             break;
+        case DeviceKind::gamepad:
+            gamepadEventBits(config, subselect_);
+            break;
         }
         config.size = bitmapSize(config.value.bitmap);
         break;
     case protocol::configAbsoluteInfo:
         if (!plugged)
             break;
-        if (kind_ == DeviceKind::touchscreen &&
+        if (kind_ == DeviceKind::gamepad) {
+            const auto axis = std::ranges::find(
+                protocol::gamepadAxes, subselect_, &protocol::GamepadAxis::code);
+            if (axis != protocol::gamepadAxes.end()) {
+                setRange(config, static_cast<std::uint32_t>(axis->maximum),
+                         static_cast<std::uint32_t>(axis->minimum));
+            }
+        } else if (kind_ == DeviceKind::touchscreen &&
             (subselect_ == protocol::absoluteX ||
              subselect_ == protocol::absoluteY ||
              subselect_ == protocol::absoluteMtPositionX ||

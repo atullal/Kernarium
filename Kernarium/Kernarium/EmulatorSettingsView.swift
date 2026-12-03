@@ -75,6 +75,9 @@ struct EmulatorSettingsView: View {
                     Toggle("Retina mode", isOn: $configuration.retinaMode)
                         .accessibilityIdentifier("retinaModeToggle")
 
+                    Toggle("Allow 120 Hz in Linux", isOn: $configuration.highRefresh)
+                        .accessibilityIdentifier("highRefreshToggle")
+
                     Toggle(
                         "Automatically resize guest display",
                         isOn: $configuration.autoResizeGuest
@@ -83,7 +86,8 @@ struct EmulatorSettingsView: View {
 
                     Text(
                         "When off, the guest keeps its resolution and is " +
-                            "fitted to the view. A resolution set in the " +
+                            "fitted to the view. Retina mode starts at the " +
+                            "screen's native resolution. A resolution set in the " +
                             "guest pauses automatic resizing until the " +
                             "guest restarts."
                     )
@@ -126,12 +130,15 @@ struct EmulatorSettingsView: View {
                         .accessibilityIdentifier("guestMemoryLimitNote")
                     }
 
-                    Stepper(
-                        "Overlay FS: \(configuration.overlaySizeGiB) GiB",
-                        value: $configuration.overlaySizeGiB,
-                        in: EmulatorConfiguration.overlaySizeRangeGiB
-                    )
-                    .accessibilityIdentifier("overlaySizeStepper")
+                    if (configuration.rootfsFilename as NSString).pathExtension.lowercased() !=
+                        RootfsImage.starterDiskExtension {
+                        Stepper(
+                            "Overlay FS: \(configuration.overlaySizeGiB) GiB",
+                            value: $configuration.overlaySizeGiB,
+                            in: EmulatorConfiguration.overlaySizeRangeGiB
+                        )
+                        .accessibilityIdentifier("overlaySizeStepper")
+                    }
                 }
 
                 // Unlike the rest of the form this applies at once, whatever

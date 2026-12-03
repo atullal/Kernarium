@@ -39,6 +39,7 @@ final class GuestHardwareInput {
 
     weak var sink: (any GuestHardwareSink)?
     private let clock: () -> Double
+    private let reconcilesCapsLock: Bool
 
     private var keys = HardwareKeyboardState()
     private var capsLock = CapsLockReconciler()
@@ -47,8 +48,12 @@ final class GuestHardwareInput {
     private var discreteScroll = ScrollAccumulator(pointsPerDetent: discretePointsPerDetent)
     private var lastHover: CGPoint?
 
-    init(clock: @escaping () -> Double = { MonotonicClock.continuousSeconds() }) {
+    init(
+        clock: @escaping () -> Double = { MonotonicClock.continuousSeconds() },
+        reconcilesCapsLock: Bool = true
+    ) {
         self.clock = clock
+        self.reconcilesCapsLock = reconcilesCapsLock
     }
 
     /// The guest runs and is in front. Keys and the pointer reach it only
@@ -135,13 +140,15 @@ final class GuestHardwareInput {
     func keyDown(usage: UInt32, alphaShift: Bool) {
         guard isActive, HardwareKeyboardState.usages.contains(usage) else { return }
         sink?.hardwareKeyboardUsed()
-        let now = clock()
-        if usage == HardwareKeyboardState.capsLockUsage {
-            capsLock.capsLockKeyForwarded(at: now)
-        } else if capsLock.reconcile(alphaShift: alphaShift, at: now) {
-            // Android's Caps Lock was not iOS's: tap it before this key.
-            sink?.hardwareKey(usage: HardwareKeyboardState.capsLockUsage, pressed: true)
-            sink?.hardwareKey(usage: HardwareKeyboardState.capsLockUsage, pressed: false)
+        if reconcilesCapsLock {
+            let now = clock()
+            if usage == HardwareKeyboardState.capsLockUsage {
+                capsLock.capsLockKeyForwarded(at: now)
+            } else if capsLock.reconcile(alphaShift: alphaShift, at: now) {
+                // Android's Caps Lock was not iOS's: tap it before this key.
+                sink?.hardwareKey(usage: HardwareKeyboardState.capsLockUsage, pressed: true)
+                sink?.hardwareKey(usage: HardwareKeyboardState.capsLockUsage, pressed: false)
+            }
         }
         send(keys.press(usage))
     }
