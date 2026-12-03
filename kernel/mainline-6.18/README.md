@@ -100,6 +100,8 @@ vsock transport in, so a stream to CID 2 goes to the host while CID 1 still
 loops back. `guest-kernel-config` checks these settings in Linux and Android
 guests.
 
+The Linux product builds in NTSYNC for Wine and Proton.
+
 `build/build-kernel.sh --lockdep` also applies `config/lockdep.fragment` last
 for a lock-checking probe. Publish such a kernel only to a scratch output root
 and select it through `UML_MAINLINE_618_KERNEL_ARTIFACT_DIR`; it is never an
