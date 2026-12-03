@@ -6,9 +6,16 @@
 include_guard(GLOBAL)
 include("${PROJECT_SOURCE_DIR}/kernel/common/artifacts/KernelArtifact.cmake")
 
+set(UML_BOOT_BASE_DESCRIPTOR "" CACHE FILEPATH
+    "Optional descriptor for a local boot base archive")
+
 function(uml_select_boot_base ARCHITECTURE OUT_ARCHIVE)
-    set(_descriptor
-        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/accepted-${ARCHITECTURE}.env")
+    if(UML_BOOT_BASE_DESCRIPTOR)
+        set(_descriptor "${UML_BOOT_BASE_DESCRIPTOR}")
+    else()
+        set(_descriptor
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/accepted-${ARCHITECTURE}.env")
+    endif()
     uml_watch_artifact_inputs("${_descriptor}")
     foreach(_key SCHEMA RELEASE FILE ARCHITECTURE SIZE SHA256)
         uml_read_artifact_env("${_descriptor}" "UML_BOOT_BASE_${_key}"

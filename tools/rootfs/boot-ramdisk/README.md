@@ -98,6 +98,10 @@ tools/rootfs/boot-ramdisk/verify_base.py --descriptor accepted-aarch64.env \
   --archive /path/to/uml-boot-base-aarch64.cpio.gz
 ```
 
+Local builds can pass `UML_BOOT_BASE_DESCRIPTOR` with the archive's descriptor
+alongside `UML_BOOT_BASE_ARCHIVE`. CMake applies the same architecture, size
+and SHA-256 checks.
+
 Publish a new release under a new name; never replace an accepted one. The
 unit test `boot-initramfs-archive`, the tooling tests `rootfs-boot-base-contract`
 and `rootfs-initramfs-host-tool` and the integration test
